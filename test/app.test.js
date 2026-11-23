@@ -3,6 +3,7 @@ var assert = require('node:assert');
 var http = require('node:http');
 var crypto = require('node:crypto');
 var { createApp } = require('../app.js');
+var calculateDigest = require('../digest.js');
 
 var fixtureContent = 'test fixture content';
 
@@ -33,10 +34,22 @@ function request(server, path) {
 
 var fixtureServer;
 var fixtureUrl;
+var fixtureHits = [];
 
 before(() => {
   return new Promise((resolve) => {
     fixtureServer = http.createServer((req, res) => {
+      fixtureHits.push(req.url);
+      if (req.url === '/redirect') {
+        res.writeHead(302, { location: `http://localhost:${fixtureServer.address().port}/file` });
+        res.end();
+        return;
+      }
+      if (req.url === '/forbidden') {
+        res.writeHead(403);
+        res.end('forbidden body');
+        return;
+      }
       res.writeHead(200, { 'content-length': String(Buffer.byteLength(fixtureContent)) });
       res.end(fixtureContent);
     });
@@ -92,11 +105,70 @@ describe('GET /algorithms', () => {
   });
 });
 
-describe('GET /digest', () => {
+describe('GET /digest with internal addresses', () => {
   var server;
 
   before(() => {
     var app = createApp();
+    server = app.listen(0);
+  });
+
+  after(() => {
+    server.close();
+  });
+
+  it('does not fetch loopback urls', async () => {
+    var port = fixtureServer.address().port;
+    var urls = [
+      fixtureUrl,
+      `http://127.0.0.1:${port}/file`,
+      `http://[::1]:${port}/file`,
+      `http://[::ffff:127.0.0.1]:${port}/file`,
+      `http://2130706433:${port}/file`
+    ];
+    fixtureHits.length = 0;
+    for (var url of urls) {
+      var res = await request(server, `/digest?url=${encodeURIComponent(url)}`);
+      assert.deepStrictEqual(res.json(), { error: {} }, url);
+    }
+    assert.deepStrictEqual(fixtureHits, []);
+  });
+
+  it('does not accept non-http schemes', async () => {
+    for (var url of ['file:///etc/passwd', 'data:text/plain,hello']) {
+      var res = await request(server, `/digest?url=${encodeURIComponent(url)}`);
+      assert.deepStrictEqual(res.json(), { error: {} }, url);
+    }
+  });
+});
+
+describe('GET /digest redirecting to an internal address', () => {
+  var server;
+
+  before(() => {
+    // 127.0.0.1 stands in for a public host; every other denied range still applies
+    var app = createApp({ denied: (address) => address !== '127.0.0.1' && calculateDigest.deniedAddress(address) });
+    server = app.listen(0);
+  });
+
+  after(() => {
+    server.close();
+  });
+
+  it('does not follow the redirect', async () => {
+    var port = fixtureServer.address().port;
+    fixtureHits.length = 0;
+    var res = await request(server, `/digest?url=${encodeURIComponent(`http://127.0.0.1:${port}/redirect`)}`);
+    assert.deepStrictEqual(res.json(), { error: {} });
+    assert.deepStrictEqual(fixtureHits, ['/redirect']);
+  });
+});
+
+describe('GET /digest', () => {
+  var server;
+
+  before(() => {
+    var app = createApp({ denied: () => false });
     server = app.listen(0);
   });
 
@@ -152,6 +224,11 @@ describe('GET /digest', () => {
     assert.strictEqual(data.encoding, 'base64');
     var expected = crypto.createHash('sha256').update(fixtureContent).digest('base64');
     assert.strictEqual(data.digest, expected);
+  });
+
+  it('returns an error for a 403 instead of a digest of its body', async () => {
+    var res = await request(server, `/digest?url=${fixtureUrl.replace('/file', '/forbidden')}`);
+    assert.deepStrictEqual(res.json(), { error: {} });
   });
 
   it('returns SRI format', async () => {

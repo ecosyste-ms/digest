@@ -36,7 +36,7 @@ function serveStatic(req, res) {
     return true;
 }
 
-function createApp() {
+function createApp(digestOptions) {
     var server = http.createServer(async (req, res) => {
         var url = new URL(req.url, `http://${req.headers.host}`);
 
@@ -45,7 +45,8 @@ function createApp() {
                 var digest = await calculateDigest(
                     url.searchParams.get('algorithm') || undefined,
                     url.searchParams.get('encoding') || undefined,
-                    url.searchParams.get('url')
+                    url.searchParams.get('url'),
+                    digestOptions
                 );
                 res.writeHead(200, { 'content-type': 'application/json' });
                 res.end(JSON.stringify(digest));

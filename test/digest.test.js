@@ -4,14 +4,49 @@ var http = require('node:http');
 var crypto = require('node:crypto');
 var calculateDigest = require('../digest.js');
 
+var net = require('node:net');
+var { deniedAddress } = calculateDigest;
+
 var testContent = 'hello world';
 var testServer;
 var testUrl;
+var testPort;
+var hits = [];
+
+// the fixture servers listen on loopback, which the default rules deny
+var local = { denied: () => false };
+var onlyFixture = { denied: (address) => address !== '127.0.0.1' && deniedAddress(address) };
 
 before(() => {
     return new Promise((resolve) => {
         testServer = http.createServer((req, res) => {
-            if (req.url === '/empty') {
+            hits.push(req.url);
+            var redirect = new URL(req.url, testUrl).searchParams.get('to');
+            if (req.url.startsWith('/redirect')) {
+                res.writeHead(302, { location: redirect });
+                res.end();
+            } else if (req.url.startsWith('/status/')) {
+                res.writeHead(Number(req.url.split('/')[2]));
+                res.end('error body');
+            } else if (req.url === '/loop') {
+                res.writeHead(302, { location: '/loop' });
+                res.end();
+            } else if (req.url === '/declared-large') {
+                res.writeHead(200, { 'content-length': '5000' });
+                res.end('x'.repeat(5000));
+            } else if (req.url === '/stream-large') {
+                res.writeHead(200);
+                res.write('x'.repeat(2500));
+                res.end('x'.repeat(2500));
+            } else if (req.url === '/slow-body') {
+                res.writeHead(200);
+                res.write('a');
+                var timer = setTimeout(() => res.end('b'), 5000);
+                res.on('close', () => clearTimeout(timer));
+            } else if (req.url === '/slow-headers') {
+                var headerTimer = setTimeout(() => res.end('late'), 5000);
+                res.on('close', () => clearTimeout(headerTimer));
+            } else if (req.url === '/empty') {
                 res.writeHead(200, { 'content-length': '0' });
                 res.end('');
             } else if (req.url === '/no-content-length') {
@@ -31,7 +66,8 @@ before(() => {
         });
         testServer.listen(0, () => {
             var addr = testServer.address();
-            testUrl = `http://localhost:${addr.port}`;
+            testPort = addr.port;
+            testUrl = `http://127.0.0.1:${addr.port}`;
             resolve();
         });
     });
@@ -43,7 +79,7 @@ after(() => {
 
 describe('calculateDigest', () => {
     it('returns sha256 hex digest by default', async () => {
-        var result = await calculateDigest(undefined, undefined, testUrl + '/test');
+        var result = await calculateDigest(undefined, undefined, testUrl + '/test', local);
         var expected = crypto.createHash('sha256').update(testContent).digest('hex');
         assert.strictEqual(result.algorithm, 'sha256');
         assert.strictEqual(result.encoding, 'hex');
@@ -51,54 +87,240 @@ describe('calculateDigest', () => {
     });
 
     it('returns correct SRI string', async () => {
-        var result = await calculateDigest(undefined, undefined, testUrl + '/test');
+        var result = await calculateDigest(undefined, undefined, testUrl + '/test', local);
         var expected = crypto.createHash('sha256').update(testContent).digest('hex');
         assert.strictEqual(result.sri, `sha256-${expected}`);
     });
 
     it('supports md5 algorithm', async () => {
-        var result = await calculateDigest('md5', undefined, testUrl + '/test');
+        var result = await calculateDigest('md5', undefined, testUrl + '/test', local);
         var expected = crypto.createHash('md5').update(testContent).digest('hex');
         assert.strictEqual(result.algorithm, 'md5');
         assert.strictEqual(result.digest, expected);
     });
 
     it('supports sha512 algorithm', async () => {
-        var result = await calculateDigest('sha512', undefined, testUrl + '/test');
+        var result = await calculateDigest('sha512', undefined, testUrl + '/test', local);
         var expected = crypto.createHash('sha512').update(testContent).digest('hex');
         assert.strictEqual(result.algorithm, 'sha512');
         assert.strictEqual(result.digest, expected);
     });
 
     it('supports base64 encoding', async () => {
-        var result = await calculateDigest('sha256', 'base64', testUrl + '/test');
+        var result = await calculateDigest('sha256', 'base64', testUrl + '/test', local);
         var expected = crypto.createHash('sha256').update(testContent).digest('base64');
         assert.strictEqual(result.encoding, 'base64');
         assert.strictEqual(result.digest, expected);
     });
 
-    it('returns bytes from content-length header', async () => {
-        var result = await calculateDigest(undefined, undefined, testUrl + '/test');
+    it('returns the number of bytes read', async () => {
+        var result = await calculateDigest(undefined, undefined, testUrl + '/test', local);
         assert.strictEqual(result.bytes, String(Buffer.byteLength(testContent)));
     });
 
     it('returns the requested url', async () => {
         var url = testUrl + '/test';
-        var result = await calculateDigest(undefined, undefined, url);
+        var result = await calculateDigest(undefined, undefined, url, local);
         assert.strictEqual(result.url, url);
     });
 
     it('handles empty content', async () => {
-        var result = await calculateDigest(undefined, undefined, testUrl + '/empty');
+        var result = await calculateDigest(undefined, undefined, testUrl + '/empty', local);
         var expected = crypto.createHash('sha256').update('').digest('hex');
         assert.strictEqual(result.digest, expected);
     });
 
     it('hashes binary content by raw bytes, not utf-8 decoded text', async () => {
-        var result = await calculateDigest(undefined, undefined, testUrl + '/binary');
+        var result = await calculateDigest(undefined, undefined, testUrl + '/binary', local);
         var raw = Buffer.from([0x00, 0x01, 0x02, 0xff]);
         var expected = crypto.createHash('sha256').update(raw).digest('hex');
         assert.strictEqual(result.digest, expected);
         assert.strictEqual(result.bytes, String(raw.length));
+    });
+
+    it('counts bytes when there is no content-length header', async () => {
+        var result = await calculateDigest(undefined, undefined, testUrl + '/no-content-length', local);
+        assert.strictEqual(result.bytes, String(Buffer.byteLength(testContent)));
+    });
+});
+
+describe('unsuccessful responses', () => {
+    [300, 304, 403, 404, 500].forEach((status) => {
+        it(`rejects a ${status} response instead of hashing its body`, async () => {
+            await assert.rejects(
+                calculateDigest(undefined, undefined, `${testUrl}/status/${status}`, local),
+                /unsuccessful response/
+            );
+        });
+    });
+
+    it('rejects a redirect that ends in an error', async () => {
+        var url = `${testUrl}/redirect?to=/status/404`;
+        await assert.rejects(calculateDigest(undefined, undefined, url, local), /unsuccessful response/);
+    });
+});
+
+describe('deniedAddress', () => {
+    var deniedAddresses = [
+        '0.0.0.0', '10.1.2.3', '100.64.0.1', '127.0.0.1', '127.255.255.254', '169.254.169.254',
+        '172.16.0.1', '172.31.255.255', '192.168.1.1', '198.18.0.1', '224.0.0.1', '255.255.255.255',
+        '::', '::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:10.0.0.1', '::ffff:169.254.169.254',
+        '64:ff9b::7f00:1', 'fc00::1', 'fd00:ec2::254', 'fe80::1', 'fe80::1%lo0', 'ff02::1'
+    ];
+    var allowedAddresses = [
+        '1.1.1.1', '8.8.8.8', '100.63.255.255', '100.128.0.1', '172.15.255.255', '172.32.0.1',
+        '2606:4700:4700::1111', '::ffff:8.8.8.8'
+    ];
+
+    deniedAddresses.forEach((address) => {
+        it(`denies ${address}`, () => assert.strictEqual(deniedAddress(address), true));
+    });
+
+    allowedAddresses.forEach((address) => {
+        it(`allows ${address}`, () => assert.strictEqual(deniedAddress(address), false));
+    });
+});
+
+describe('internal addresses', () => {
+    it('rejects loopback in every spelling without connecting', async () => {
+        var urls = [
+            `http://127.0.0.1:${testPort}/secret`,
+            `http://localhost:${testPort}/secret`,
+            `http://[::1]:${testPort}/secret`,
+            `http://[::ffff:127.0.0.1]:${testPort}/secret`,
+            `http://2130706433:${testPort}/secret`,
+            `http://0x7f.1:${testPort}/secret`
+        ];
+        hits.length = 0;
+        for (var url of urls) {
+            await assert.rejects(calculateDigest(undefined, undefined, url), /address not allowed/, url);
+        }
+        assert.deepStrictEqual(hits, []);
+    });
+
+    it('rejects private, link-local and metadata addresses', async () => {
+        var urls = ['http://10.0.0.1/', 'http://192.168.0.1/', 'http://169.254.169.254/latest/meta-data/', 'http://[fd00:ec2::254]/'];
+        for (var url of urls) {
+            await assert.rejects(calculateDigest(undefined, undefined, url), /address not allowed/, url);
+        }
+    });
+
+    it('rejects a hostname when any resolved address is denied', async () => {
+        var lookup = async () => [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }];
+        await assert.rejects(
+            calculateDigest(undefined, undefined, `http://mixed.test:${testPort}/secret`, { lookup }),
+            /address not allowed/
+        );
+    });
+
+    it('rejects non-http schemes', async () => {
+        var urls = ['file:///etc/passwd', 'data:text/plain,hello', 'ftp://example.com/file', 'gopher://example.com/'];
+        for (var url of urls) {
+            await assert.rejects(calculateDigest(undefined, undefined, url), /unsupported url/, url);
+        }
+    });
+
+    it('connects to the address that was checked, resolving once', async () => {
+        var calls = 0;
+        var lookup = async () => {
+            calls++;
+            return [{ address: calls === 1 ? '127.0.0.1' : '127.0.0.2', family: 4 }];
+        };
+        var result = await calculateDigest(undefined, undefined, `http://rebind.test:${testPort}/test`, {
+            lookup,
+            denied: (address) => address !== '127.0.0.1'
+        });
+        assert.strictEqual(calls, 1);
+        assert.strictEqual(result.bytes, String(Buffer.byteLength(testContent)));
+    });
+});
+
+describe('redirects', () => {
+    it('follows a redirect to an allowed address', async () => {
+        var url = `${testUrl}/redirect?to=${encodeURIComponent(testUrl + '/test')}`;
+        var result = await calculateDigest(undefined, undefined, url, onlyFixture);
+        var expected = crypto.createHash('sha256').update(testContent).digest('hex');
+        assert.strictEqual(result.digest, expected);
+        assert.strictEqual(result.url, url);
+    });
+
+    it('follows a relative redirect', async () => {
+        var result = await calculateDigest(undefined, undefined, `${testUrl}/redirect?to=/test`, onlyFixture);
+        assert.strictEqual(result.bytes, String(Buffer.byteLength(testContent)));
+    });
+
+    it('rejects a redirect to a denied address without connecting', async () => {
+        var targets = [
+            `http://[::1]:${testPort}/secret`,
+            `http://localhost:${testPort}/secret`,
+            `http://[::ffff:127.0.0.2]:${testPort}/secret`,
+            'http://169.254.169.254/latest/meta-data/'
+        ];
+        hits.length = 0;
+        for (var target of targets) {
+            var url = `${testUrl}/redirect?to=${encodeURIComponent(target)}`;
+            await assert.rejects(calculateDigest(undefined, undefined, url, onlyFixture), /address not allowed/, target);
+        }
+        assert.ok(!hits.includes('/secret'));
+        assert.strictEqual(hits.length, targets.length);
+    });
+
+    it('rejects a redirect to a non-http scheme', async () => {
+        var url = `${testUrl}/redirect?to=${encodeURIComponent('file:///etc/passwd')}`;
+        await assert.rejects(calculateDigest(undefined, undefined, url, onlyFixture), /unsupported url/);
+    });
+
+    it('gives up on a redirect loop', async () => {
+        await assert.rejects(calculateDigest(undefined, undefined, testUrl + '/loop', onlyFixture), /too many redirects/);
+    });
+});
+
+describe('limits', () => {
+    it('rejects a body larger than the cap when content-length declares it', async () => {
+        var options = { ...local, maxBytes: 1000 };
+        await assert.rejects(calculateDigest(undefined, undefined, testUrl + '/declared-large', options), /response too large/);
+    });
+
+    it('rejects a body larger than the cap when there is no content-length', async () => {
+        var options = { ...local, maxBytes: 1000 };
+        await assert.rejects(calculateDigest(undefined, undefined, testUrl + '/stream-large', options), /response too large/);
+    });
+
+    it('accepts a body exactly at the cap', async () => {
+        var options = { ...local, maxBytes: 5000 };
+        var result = await calculateDigest(undefined, undefined, testUrl + '/stream-large', options);
+        assert.strictEqual(result.bytes, '5000');
+    });
+
+    it('never reads past a content-length that understates the body', async () => {
+        var liar = net.createServer((socket) => {
+            socket.on('error', () => {});
+            socket.once('data', () => {
+                socket.end('HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\n' + 'x'.repeat(5000));
+            });
+        });
+        await new Promise((resolve) => liar.listen(0, '127.0.0.1', resolve));
+        try {
+            var url = `http://127.0.0.1:${liar.address().port}/`;
+            var result = await calculateDigest(undefined, undefined, url, { ...local, maxBytes: 1000 });
+            assert.strictEqual(result.bytes, '5');
+            assert.strictEqual(result.digest, crypto.createHash('sha256').update('xxxxx').digest('hex'));
+        } finally {
+            liar.close();
+        }
+    });
+
+    it('times out a body that is still downloading', async () => {
+        var start = Date.now();
+        var options = { ...local, timeout: 200 };
+        await assert.rejects(calculateDigest(undefined, undefined, testUrl + '/slow-body', options));
+        assert.ok(Date.now() - start < 2000);
+    });
+
+    it('times out waiting for headers', async () => {
+        var start = Date.now();
+        var options = { ...local, headerTimeout: 200 };
+        await assert.rejects(calculateDigest(undefined, undefined, testUrl + '/slow-headers', options));
+        assert.ok(Date.now() - start < 2000);
     });
 });
