@@ -41,7 +41,7 @@ before(() => {
     fixtureServer = http.createServer((req, res) => {
       fixtureHits.push(req.url);
       if (req.url === '/redirect') {
-        res.writeHead(302, { location: `http://localhost:${fixtureServer.address().port}/file` });
+        res.writeHead(302, { location: `http://[::1]:${fixtureServer.address().port}/file` });
         res.end();
         return;
       }

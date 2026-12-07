@@ -5,11 +5,16 @@ var crypto = require('node:crypto');
 var calculateDigest = require('../digest.js');
 
 var net = require('node:net');
+var dns = require('node:dns');
 var { deniedAddress } = calculateDigest;
 
 var testContent = 'hello world';
 var moduleZip = Buffer.from('UEsDBBQAAAAIADCZh13IqqKUGwAAAB0AAAAeAAAAZXhhbXBsZS5jb20vbW9kQHYxLjAuMC9tYWluLmdvK0hMzk5MT1XITczM4+JKK81LBjM1NBWqa7kAUEsDBBQAAAAIADCZh13/QzLBIgAAACAAAAAdAAAAZXhhbXBsZS5jb20vbW9kQHYxLjAuMC9nby5tb2TLzU8pzUlVSK1IzC3ISdVLzs/Vz81P4eJKz1cw1DMy5AIAUEsBAhQAFAAAAAgAMJmHXciqopQbAAAAHQAAAB4AAAAAAAAAAAAAAIABAAAAAGV4YW1wbGUuY29tL21vZEB2MS4wLjAvbWFpbi5nb1BLAQIUABQAAAAIADCZh13/QzLBIgAAACAAAAAdAAAAAAAAAAAAAACAAVcAAABleGFtcGxlLmNvbS9tb2RAdjEuMC4wL2dvLm1vZFBLBQYAAAAAAgACAJcAAAC0AAAAAAA=', 'base64');
 var compressedLargeZip = Buffer.from('UEsDBBQAAAAIADmZh12DmV+oCwAAAOgDAAAgAAAAZXhhbXBsZS5jb20vbW9kQHYxLjAuMC9sYXJnZS50eHQzMBgFo2AUDHcAAFBLAQIUABQAAAAIADmZh12DmV+oCwAAAOgDAAAgAAAAAAAAAAAAAACAAQAAAABleGFtcGxlLmNvbS9tb2RAdjEuMC4wL2xhcmdlLnR4dFBLBQYAAAAAAQABAE4AAABJAAAAAAA=', 'base64');
+var directoryEntriesZip = Buffer.from('UEsDBBQAAAAIAHCfh10AAAAAAgAAAAAAAAAEAAAAZGlyLwMAUEsDBBQAAAAIAHCfh12DFtyMAwAAAAEAAAAMAAAAZGlyL2ZpbGUudHh0qwAAUEsBAhQDFAAAAAgAcJ+HXQAAAAACAAAAAAAAAAQAAAAAAAAAAAAQAP1BAAAAAGRpci9QSwECFAMUAAAACABwn4ddgxbcjAMAAAABAAAADAAAAAAAAAAAAAAAgAEkAAAAZGlyL2ZpbGUudHh0UEsFBgAAAAACAAIAbAAAAFEAAAAAAA==', 'base64');
+var unicodeNamesZip = Buffer.from('UEsDBBQAAAgIAHCfh12DFtyMAwAAAAEAAAAIAAAA8JCAgC50eHSrAABQSwMEFAAACAgAcJ+HXRUm2/sDAAAAAQAAAAcAAADugIAudHh0qwQAUEsBAhQDFAAACAgAcJ+HXYMW3IwDAAAAAQAAAAgAAAAAAAAAAAAAAIABAAAAAPCQgIAudHh0UEsBAhQDFAAACAgAcJ+HXRUm2/sDAAAAAQAAAAcAAAAAAAAAAAAAAIABKQAAAO6AgC50eHRQSwUGAAAAAAIAAgBrAAAAUQAAAAAA', 'base64');
+var duplicateEntriesZip = Buffer.from('UEsDBBQAAAAIAHCfh11X7nGSBwAAAAUAAAAFAAAAYS50eHRLyywqLgEAUEsDBBQAAAAIAHCfh11pER+2CAAAAAYAAAAFAAAAYS50eHQrTk3Oz0sBAFBLAQIUAxQAAAAIAHCfh11X7nGSBwAAAAUAAAAFAAAAAAAAAAAAAACAAQAAAABhLnR4dFBLAQIUAxQAAAAIAHCfh11pER+2CAAAAAYAAAAFAAAAAAAAAAAAAACAASoAAABhLnR4dFBLBQYAAAAAAgACAGYAAABVAAAAAAA=', 'base64');
+var newlineNameZip = Buffer.from('UEsDBBQAAAAIAHCfh12DFtyMAwAAAAEAAAAHAAAAYQpiLnR4dKsAAFBLAQIUAxQAAAAIAHCfh12DFtyMAwAAAAEAAAAHAAAAAAAAAAAAAACAAQAAAABhCmIudHh0UEsFBgAAAAABAAEANQAAACgAAAAAAA==', 'base64');
 var testServer;
 var testUrl;
 var testPort;
@@ -17,7 +22,12 @@ var hits = [];
 
 // the fixture servers listen on loopback, which the default rules deny
 var local = { denied: () => false };
-var onlyFixture = { denied: (address) => address !== '127.0.0.1' && deniedAddress(address) };
+var onlyFixture = {
+    denied: (address) => address !== '127.0.0.1' && deniedAddress(address),
+    lookup: async (hostname, options) => hostname === 'localhost'
+        ? [{ address: '::1', family: 6 }]
+        : dns.promises.lookup(hostname, options)
+};
 
 before(() => {
     return new Promise((resolve) => {
@@ -67,6 +77,18 @@ before(() => {
             } else if (req.url === '/compressed-large.zip') {
                 res.writeHead(200, { 'content-length': String(compressedLargeZip.length) });
                 res.end(compressedLargeZip);
+            } else if (req.url === '/directory-entries.zip') {
+                res.writeHead(200, { 'content-length': String(directoryEntriesZip.length) });
+                res.end(directoryEntriesZip);
+            } else if (req.url === '/unicode-names.zip') {
+                res.writeHead(200, { 'content-length': String(unicodeNamesZip.length) });
+                res.end(unicodeNamesZip);
+            } else if (req.url === '/duplicate-entries.zip') {
+                res.writeHead(200, { 'content-length': String(duplicateEntriesZip.length) });
+                res.end(duplicateEntriesZip);
+            } else if (req.url === '/newline-name.zip') {
+                res.writeHead(200, { 'content-length': String(newlineNameZip.length) });
+                res.end(newlineNameZip);
             } else {
                 res.writeHead(200, { 'content-length': String(Buffer.byteLength(testContent)) });
                 res.end(testContent);
@@ -165,6 +187,30 @@ describe('calculateDigest', () => {
     it('sorts dirhash entries by filename and encodes the final digest as requested', async () => {
         var result = await calculateDigest('dirhash', 'hex', testUrl + '/module.zip', local);
         assert.strictEqual(result.digest, 'db2d3caea304ed645ee6bfa66a55aa8cc29dd0d239486dc159fd1f15d467d0e9');
+    });
+
+    it('includes directory entries in the Go HashZip digest', async () => {
+        var result = await calculateDigest('dirhash', 'base64', testUrl + '/directory-entries.zip', local);
+        assert.strictEqual(result.digest, 'jhSNlqXpC472jfkEDe7KNGyZ5w+oiPotUq2LezJ2V+Y=');
+    });
+
+    it('sorts dirhash filenames as UTF-8 bytes', async () => {
+        var result = await calculateDigest('dirhash', 'base64', testUrl + '/unicode-names.zip', local);
+        assert.strictEqual(result.digest, 'tr0gquyDCaS9/EX1wYZs0q2M5xiOQ96vxK37D6vyqlU=');
+    });
+
+    it('rejects duplicate zip entries rather than hashing an ambiguous archive', async () => {
+        await assert.rejects(
+            calculateDigest('dirhash', 'base64', testUrl + '/duplicate-entries.zip', local),
+            /duplicate zip entries/
+        );
+    });
+
+    it('rejects filenames with newlines', async () => {
+        await assert.rejects(
+            calculateDigest('dirhash', 'base64', testUrl + '/newline-name.zip', local),
+            /filenames with newlines/
+        );
     });
 
     it('rejects a dirhash archive that expands beyond the size cap', async () => {

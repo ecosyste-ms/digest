@@ -138,19 +138,33 @@ function closeZip(zip) {
     });
 }
 
+function zipEntryAsFile(entry) {
+    if (!entry.isDirectory) return entry;
+
+    var fileEntry = Object.create(entry);
+    fileEntry.isDirectory = false;
+    return fileEntry;
+}
+
 async function calculateDirhash(filePath, maxBytes) {
     var zip = await openZip(filePath);
 
     try {
-        var entries = Object.values(zip.entries())
-            .filter((entry) => !entry.isDirectory)
-            .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+        var storedEntries = Object.values(zip.entries());
+        if (storedEntries.length !== zip.entriesCount) throw new Error('duplicate zip entries are not supported');
+        if (storedEntries.some((entry) => entry.name.includes('\n'))) {
+            throw new Error('filenames with newlines are not supported');
+        }
+
+        var entries = storedEntries
+            .map((entry) => ({ entry, sortName: Buffer.from(entry.name, 'utf8') }))
+            .sort((a, b) => Buffer.compare(a.sortName, b.sortName));
         var lines = [];
         var extractedBytes = 0;
 
-        for (var entry of entries) {
+        for (var { entry } of entries) {
             var fileHash = crypto.createHash('sha256');
-            var input = await streamEntry(zip, entry);
+            var input = await streamEntry(zip, zipEntryAsFile(entry));
             for await (var chunk of input) {
                 extractedBytes += chunk.length;
                 if (extractedBytes > maxBytes) throw new Error('archive too large');
