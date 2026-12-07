@@ -13,7 +13,7 @@ paths:
       summary: List supported hashing algorithms
       responses:
         '200':
-          description: Array of algorithm names supported by Node.js crypto
+          description: Array of supported algorithm names, including Node.js crypto hashes and dirhash for Go module zips
           content:
             application/json:
               schema:
@@ -39,7 +39,7 @@ paths:
         - name: algorithm
           in: query
           required: false
-          description: Hash algorithm. Defaults to sha256.
+          description: Hash algorithm, or dirhash for the Go module zip content hash. Defaults to sha256.
           schema:
             type: string
             default: sha256
@@ -47,10 +47,9 @@ paths:
         - name: encoding
           in: query
           required: false
-          description: Digest encoding. Defaults to hex.
+          description: Digest encoding. Defaults to hex, or base64 for dirhash.
           schema:
             type: string
-            default: hex
           example: hex
       responses:
         '200':

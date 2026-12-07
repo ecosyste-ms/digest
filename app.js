@@ -60,7 +60,7 @@ function createApp(digestOptions) {
 
         if (url.pathname === '/algorithms' && req.method === 'GET') {
             res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify(crypto.getHashes()));
+            res.end(JSON.stringify(crypto.getHashes().concat('dirhash')));
             return;
         }
 

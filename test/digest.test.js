@@ -8,6 +8,8 @@ var net = require('node:net');
 var { deniedAddress } = calculateDigest;
 
 var testContent = 'hello world';
+var moduleZip = Buffer.from('UEsDBBQAAAAIADCZh13IqqKUGwAAAB0AAAAeAAAAZXhhbXBsZS5jb20vbW9kQHYxLjAuMC9tYWluLmdvK0hMzk5MT1XITczM4+JKK81LBjM1NBWqa7kAUEsDBBQAAAAIADCZh13/QzLBIgAAACAAAAAdAAAAZXhhbXBsZS5jb20vbW9kQHYxLjAuMC9nby5tb2TLzU8pzUlVSK1IzC3ISdVLzs/Vz81P4eJKz1cw1DMy5AIAUEsBAhQAFAAAAAgAMJmHXciqopQbAAAAHQAAAB4AAAAAAAAAAAAAAIABAAAAAGV4YW1wbGUuY29tL21vZEB2MS4wLjAvbWFpbi5nb1BLAQIUABQAAAAIADCZh13/QzLBIgAAACAAAAAdAAAAAAAAAAAAAACAAVcAAABleGFtcGxlLmNvbS9tb2RAdjEuMC4wL2dvLm1vZFBLBQYAAAAAAgACAJcAAAC0AAAAAAA=', 'base64');
+var compressedLargeZip = Buffer.from('UEsDBBQAAAAIADmZh12DmV+oCwAAAOgDAAAgAAAAZXhhbXBsZS5jb20vbW9kQHYxLjAuMC9sYXJnZS50eHQzMBgFo2AUDHcAAFBLAQIUABQAAAAIADmZh12DmV+oCwAAAOgDAAAgAAAAAAAAAAAAAACAAQAAAABleGFtcGxlLmNvbS9tb2RAdjEuMC4wL2xhcmdlLnR4dFBLBQYAAAAAAQABAE4AAABJAAAAAAA=', 'base64');
 var testServer;
 var testUrl;
 var testPort;
@@ -59,6 +61,12 @@ before(() => {
                 var buf = Buffer.from([0x00, 0x01, 0x02, 0xff]);
                 res.writeHead(200, { 'content-length': String(buf.length) });
                 res.end(buf);
+            } else if (req.url === '/module.zip') {
+                res.writeHead(200, { 'content-length': String(moduleZip.length) });
+                res.end(moduleZip);
+            } else if (req.url === '/compressed-large.zip') {
+                res.writeHead(200, { 'content-length': String(compressedLargeZip.length) });
+                res.end(compressedLargeZip);
             } else {
                 res.writeHead(200, { 'content-length': String(Buffer.byteLength(testContent)) });
                 res.end(testContent);
@@ -141,6 +149,34 @@ describe('calculateDigest', () => {
     it('counts bytes when there is no content-length header', async () => {
         var result = await calculateDigest(undefined, undefined, testUrl + '/no-content-length', local);
         assert.strictEqual(result.bytes, String(Buffer.byteLength(testContent)));
+    });
+
+    it('supports dirhash for go module zips', async () => {
+        var result = await calculateDigest('dirhash', undefined, testUrl + '/module.zip', local);
+        var expected = '2y08rqME7WRe5r+malWqjMKd0NI5SG3BWf0fFdRn0Ok=';
+
+        assert.strictEqual(result.algorithm, 'dirhash');
+        assert.strictEqual(result.encoding, 'base64');
+        assert.strictEqual(result.digest, expected);
+        assert.strictEqual(result.bytes, String(moduleZip.length));
+        assert.strictEqual(result.sri, `dirhash-${expected}`);
+    });
+
+    it('sorts dirhash entries by filename and encodes the final digest as requested', async () => {
+        var result = await calculateDigest('dirhash', 'hex', testUrl + '/module.zip', local);
+        assert.strictEqual(result.digest, 'db2d3caea304ed645ee6bfa66a55aa8cc29dd0d239486dc159fd1f15d467d0e9');
+    });
+
+    it('rejects a dirhash archive that expands beyond the size cap', async () => {
+        var options = { ...local, maxBytes: 500 };
+        await assert.rejects(
+            calculateDigest('dirhash', 'base64', testUrl + '/compressed-large.zip', options),
+            /archive too large/
+        );
+    });
+
+    it('rejects dirhash for content that is not a zip archive', async () => {
+        await assert.rejects(calculateDigest('dirhash', 'base64', testUrl + '/test', local));
     });
 });
 

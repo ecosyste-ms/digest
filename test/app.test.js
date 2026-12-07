@@ -97,10 +97,10 @@ describe('GET /algorithms', () => {
     assert.ok(data.includes('md5'));
   });
 
-  it('matches crypto.getHashes()', async () => {
+  it('matches crypto.getHashes() plus dirhash', async () => {
     var res = await request(server, '/algorithms');
     var data = res.json();
-    var expected = crypto.getHashes();
+    var expected = crypto.getHashes().concat('dirhash');
     assert.deepStrictEqual(data, expected);
   });
 });
