@@ -13,5 +13,6 @@
     "node": ">=18"
   },
   "dependencies": {
+    "node-stream-zip": "^1.17.0"
   }
 }
