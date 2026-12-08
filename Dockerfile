@@ -3,4 +3,6 @@ WORKDIR /usr/src/app
 
 COPY . /usr/src/app
 
+USER node
+
 CMD ["node", "index.js"]
